@@ -13,6 +13,7 @@ import time
 def scrape_economic_calendar(url):
     """
     Scrape using Selenium to bypass anti-bot protection.
+    Handles tables with or without currency column.
     """
     # Set up headless Chrome with anti-detection
     chrome_options = Options()
@@ -47,6 +48,28 @@ def scrape_economic_calendar(url):
     if not table:
         raise ValueError("Calendar table not found on the page.")
     
+    # Determine if currency column is present
+    has_currency = False
+    header_row = table.find('tr', class_='calendar__header--desktop')
+    if header_row:
+        ths = header_row.find_all('th')
+        for th in ths:
+            if th.get('class') and 'calendar__currency' in th.get('class'):
+                has_currency = True
+                break
+    
+    # Adjust indices based on currency presence
+    time_idx = 1
+    sub_idx = 2
+    currency_idx = 3 if has_currency else None
+    impact_idx = 3 if not has_currency else 4
+    event_idx = 4 if not has_currency else 5
+    detail_idx = 5 if not has_currency else 6
+    actual_idx = 6 if not has_currency else 7
+    forecast_idx = 7 if not has_currency else 8
+    previous_idx = 8 if not has_currency else 9
+    graph_idx = 9 if not has_currency else 10
+    
     rows = []
     current_date = None
     
@@ -59,17 +82,24 @@ def scrape_economic_calendar(url):
             continue
         
         tds = tr.find_all('td')
-        if len(tds) < 5:
+        if len(tds) < event_idx + 1:
             continue
         
         row_data = {'Date': current_date or ''}
         
-        # Time (td[1])
-        time_div = tds[1].find('div') if len(tds) > 1 else None
+        # Time
+        time_div = tds[time_idx].find('div') if len(tds) > time_idx else None
         row_data['Time'] = time_div.get_text(strip=True) if time_div else ''
         
-        # Impact (td[3])
-        impact_span = tds[3].find('span', class_=lambda x: x and ('icon--mm-impact' in x or 'icon--ff-impact' in x)) if len(tds) > 3 else None
+        # Currency (if present)
+        if has_currency and len(tds) > currency_idx:
+            currency_span = tds[currency_idx].find('span')
+            row_data['Currency'] = currency_span.get_text(strip=True) if currency_span else ''
+        else:
+            row_data['Currency'] = ''
+        
+        # Impact
+        impact_span = tds[impact_idx].find('span', class_=lambda x: x and ('icon--mm-impact' in x or 'icon--ff-impact' in x)) if len(tds) > impact_idx else None
         impact_text = ''
         if impact_span:
             cls = impact_span.get('class', [])
@@ -81,43 +111,44 @@ def scrape_economic_calendar(url):
                 impact_text = 'High'
         row_data['Impact'] = impact_text
         
-        # Event (td[4])
-        event_div = tds[4].find('div') if len(tds) > 4 else None
+        # Event
+        event_div = tds[event_idx].find('div') if len(tds) > event_idx else None
         event_span = event_div.find('span', class_='calendar__event-title') if event_div else None
         row_data['Event'] = event_span.get_text(strip=True) if event_span else ''
         
-        # Actual (td[6])
-        actual_elem = tds[6].find('span') if len(tds) > 6 else None
+        # Actual
+        actual_elem = tds[actual_idx].find('span') if len(tds) > actual_idx else None
         if actual_elem:
             row_data['Actual'] = actual_elem.get_text(strip=True)
         else:
-            pending_div = tds[6].find('div', class_='calendar__actual-wait') if len(tds) > 6 else None
+            pending_div = tds[actual_idx].find('div', class_='calendar__actual-wait') if len(tds) > actual_idx else None
             row_data['Actual'] = pending_div.get_text(strip=True) if pending_div else ''
         
-        # Forecast (td[7])
-        forecast_span = tds[7].find('span') if len(tds) > 7 else None
+        # Forecast
+        forecast_span = tds[forecast_idx].find('span') if len(tds) > forecast_idx else None
         row_data['Forecast'] = forecast_span.get_text(strip=True) if forecast_span else ''
         
-        # Previous (td[8])
-        previous_span = tds[8].find('span') if len(tds) > 8 else None
+        # Previous
+        previous_span = tds[previous_idx].find('span') if len(tds) > previous_idx else None
         row_data['Previous'] = previous_span.get_text(strip=True) if previous_span else ''
         
+        # Only add if Event is present
         if row_data['Event']:
             rows.append(row_data)
     
     return pd.DataFrame(rows)
 
 def scrape_economic_calendar_multi(start_date_str, end_date_str=None, days_ahead=1):
+    """
+    Multi-day scraper. Saves each day to a separate CSV file.
+    """
     start_date = datetime.strptime(start_date_str, '%Y-%m-%d')
     if end_date_str:
         end_date = datetime.strptime(end_date_str, '%Y-%m-%d')
     else:
         end_date = start_date + timedelta(days=days_ahead)
     
-    all_dfs = []
-    
-    current = start_date
-    while current <= end_date:
+    for current in pd.date_range(start=start_date, end=end_date):
         month_abbr = current.strftime('%b').lower()
         day_num = current.strftime('%d')
         year = current.strftime('%Y')
@@ -126,29 +157,22 @@ def scrape_economic_calendar_multi(start_date_str, end_date_str=None, days_ahead
         
         try:
             df_day = scrape_economic_calendar(url)
-            df_day['Full_Date'] = current.strftime('%Y-%m-%d')
-            all_dfs.append(df_day)
-            print(f"Successfully scraped {current.strftime('%Y-%m-%d')}")
+            if not df_day.empty:
+                df_day['Full_Date'] = current.strftime('%Y-%m-%d')
+                filename = f"economic_calendar_{current.strftime('%Y-%m-%d')}.csv"
+                df_day.to_csv(filename, index=False)
+                print(f"Successfully scraped and saved {current.strftime('%Y-%m-%d')} to {filename}")
+            else:
+                print(f"No data for {current.strftime('%Y-%m-%d')}")
         except Exception as e:
             print(f"Error scraping {current.strftime('%Y-%m-%d')}: {e}")
         
         time.sleep(5)  # Delay to avoid detection
-        
-        current += timedelta(days=1)
     
-    if all_dfs:
-        combined_df = pd.concat(all_dfs, ignore_index=True)
-        return combined_df
-    return pd.DataFrame()
+    print("Scraping complete. Check individual CSV files for each day.")
 
 if __name__ == "__main__":
-    start_date = '2025-10-14'
-    end_date = '2025-10-16'
+    start_date = datetime(2025, 10, 14)  # Example: Start from Oct 14, 2025
+    end_date = datetime(2025, 10, 18)    # End on Oct 18, 2025 (adjust as needed)
     
-    df = scrape_economic_calendar_multi(start_date, end_date)
-    if not df.empty:
-        print(df.to_string(index=False))
-        df.to_csv('economic_calendar_multi.csv', index=False)
-        print("Data saved to economic_calendar_multi.csv")
-    else:
-        print("No data scraped. Check errors above.")
+    scrape_economic_calendar_multi(start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
